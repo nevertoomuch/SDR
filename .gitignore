@@ -1,0 +1,14 @@
+build/
+project/build/
+
+*.pcm
+
+tx_bits.txt
+signals.txt
+symbols.txt
+
+__pycache__/
+*.pyc
+
+.vscode/
+.idea/

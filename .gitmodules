@@ -1,0 +1,13 @@
+[submodule "libs/libiio"]
+	path = libs/libiio
+	url = https://github.com/TelecomDep/libiio.git
+[submodule "libs/libad9361-iio"]
+	path = libs/libad9361-iio
+	url = https://github.com/TelecomDep/libad9361-iio.git
+[submodule "libs/SoapySDR"]
+	path = libs/SoapySDR
+	url = https://github.com/TelecomDep/SoapySDR.git
+[submodule "libs/SoapyPlutoSDR"]
+	path = libs/SoapyPlutoSDR
+	url = https://github.com/TelecomDep/SoapyPlutoSDR.git
+	branch = sdr_gadget_timestamping
