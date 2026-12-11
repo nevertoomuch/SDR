@@ -12,14 +12,32 @@
 - Cабмодули на используемые библиотеки
 
 ### Папка project
-- Основной проект: главный файл main.cpp, CMake файл, python скрипты для отрисовки графиков и обработки записи (main.py, plots.py) и скрипт для компиляции проекта (run.sh)
 
-### Инструкция по установке и компиляции
-- Склонируйте репозиторий с флагом `--recursive`: `git clone --recursive <ссылка на репозиторий>`
-- Установите библиотеки SoapySDR и драйвер для Adalm Pluto (см. практику №3, №4). Проверьте, что плата видна: `SoapySDRUtil --find`
-- Запустите файл `project/run.sh` для компиляции
-- Перейдите в папку `project/build`, запустите исполняемый файл и укажите, что нужно использовать (передатчик или приёмник)
-- Например: `./main Tx --freq 1 bpsk` или `./main Rx --freq 1`
-- Для обработки записи нужен Python 3 с библиотеками `numpy` и `matplotlib`: `pip install numpy matplotlib`
+- `main.cpp` — разбор командной строки и запуск выбранного режима.
+- `radio.cpp` — подключение PlutoSDR и работа с потоками TX/RX.
+- `dsp.cpp` — модуляция, обработка I/Q и выгрузка символов.
+- `monitor.cpp` и `gui.cpp` — подготовка данных для графиков и панель управления.
+- `run.sh` — сборка проекта. `plots.py` — дополнительный анализ записей на Python.
 
----
+### Установка и сборка
+
+    git clone --recurse-submodules https://github.com/nevertoomuch/SDR.git
+    cd SDR
+    sudo apt install build-essential cmake libsoapysdr-dev libglfw3-dev libgl-dev
+    sh project/run.sh
+    cd project/build
+    ./main
+
+### Консольный запуск и обработка записи
+
+    cd project/build
+    ./main Rx --freq 1
+    ./main Tx --freq 1 qpsk
+    ./main Tx --freq 1 --pattern
+    ./main --offline rxdata.pcm
+    python3 ../plots.py rxdata.pcm
+
+#### Сборка без GUI из корня репозитория
+
+    cmake -S project -B project/build/console -DSDR_GUI=OFF
+    cmake --build project/build/console

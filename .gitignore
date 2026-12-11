@@ -6,6 +6,7 @@ project/build/
 tx_bits.txt
 signals.txt
 symbols.txt
+imgui.ini
 
 __pycache__/
 *.pyc
