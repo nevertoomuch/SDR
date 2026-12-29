@@ -1,23 +1,24 @@
 cmake_minimum_required(VERSION 3.16)
 project(PlutoSDR CXX)
 
-if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
-    set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release)
 endif()
 
-option(SDR_GUI "Собрать графическую панель PlutoSDR" ON)
+option(SDR_GUI "Собрать графическую панель" ON)
+option(SDR_HARDWARE "Поддержка физических SDR через SoapySDR" ON)
+if(SDR_HARDWARE)
+    find_package(SoapySDR QUIET)
+endif()
 
-find_package(SoapySDR REQUIRED)
-
-add_executable(main
-    main.cpp
-    radio.cpp
-    dsp.cpp
-)
-
+add_executable(main main.cpp radio.cpp dsp.cpp modem.cpp transfer.cpp simulation.cpp)
 target_compile_features(main PRIVATE cxx_std_17)
-target_link_libraries(main PRIVATE ${SoapySDR_LIBRARIES})
-
+if(SDR_HARDWARE AND SoapySDR_FOUND)
+    target_compile_definitions(main PRIVATE SDR_HARDWARE)
+    target_link_libraries(main PRIVATE ${SoapySDR_LIBRARIES})
+else()
+    message(STATUS "Без SoapySDR: доступны симуляция и обработка PCM")
+endif()
 if(SDR_GUI)
     find_package(glfw3 REQUIRED)
     find_package(OpenGL REQUIRED)
@@ -41,8 +42,8 @@ if(SDR_GUI)
     FetchContent_MakeAvailable(imgui implot)
 
     target_sources(main PRIVATE
-        gui.cpp
         monitor.cpp
+        dashboard.cpp
         ${imgui_SOURCE_DIR}/imgui.cpp
         ${imgui_SOURCE_DIR}/imgui_draw.cpp
         ${imgui_SOURCE_DIR}/imgui_tables.cpp
@@ -52,11 +53,17 @@ if(SDR_GUI)
         ${implot_SOURCE_DIR}/implot.cpp
         ${implot_SOURCE_DIR}/implot_items.cpp
     )
-    target_include_directories(main PRIVATE
-        "${imgui_SOURCE_DIR}"
-        "${imgui_SOURCE_DIR}/backends"
-        "${implot_SOURCE_DIR}"
-    )
+
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        set_source_files_properties(${implot_SOURCE_DIR}/implot_items.cpp PROPERTIES COMPILE_OPTIONS "-O0")
+    endif()
+    target_include_directories(main PRIVATE "${imgui_SOURCE_DIR}" "${imgui_SOURCE_DIR}/backends" "${implot_SOURCE_DIR}")
     target_compile_definitions(main PRIVATE SDR_GUI)
-    target_link_libraries(main PRIVATE glfw OpenGL::GL Threads::Threads ${CMAKE_DL_LIBS})
+
+    target_link_libraries(main PRIVATE
+        glfw
+        OpenGL::GL
+        Threads::Threads
+        ${CMAKE_DL_LIBS}
+    )
 endif()

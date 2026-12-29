@@ -1,101 +1,103 @@
 #include "monitor.hpp"
 
-#ifdef SDR_GUI
-
-#include "radio.hpp"
-
 #include <algorithm>
 #include <cmath>
 
 namespace sdr {
-namespace {
 
-void fft(std::array<IQ, FFT_SIZE> &a) {
-    constexpr double PI = 3.14159265358979323846;
-    for (int i = 1, j = 0; i < FFT_SIZE; ++i) {
-        int bit = FFT_SIZE / 2;
-        for (; (j & bit); bit >>= 1) j ^= bit;
-        j ^= bit;
-        if (i < j) std::swap(a[i], a[j]);
-    }
-    for (int len = 2; len <= FFT_SIZE; len *= 2) {
-        const IQ step = std::polar(1.0, -2 * PI / len);
-        for (int base = 0; base < FFT_SIZE; base += len) {
-            IQ factor(1, 0);
-            for (int j = 0; j < len / 2; ++j) {
-                IQ even = a[base + j];
-                IQ odd = a[base + j + len / 2] * factor;
-                a[base + j] = even + odd;
-                a[base + j + len / 2] = even - odd;
-                factor *= step;
-            }
-        }
-    }
+void Trace::discontinuity() {
+    sum = {};
+    history.fill({});
 }
 
-} 
-
-void Monitor::update(const int16_t *data, size_t count, bool tx, size_t frame,
-                     size_t valid, size_t phase) {
+void Trace::update(const int16_t *data, size_t count, const modem::Frame *frame, size_t packet) {
+    if (!count) return;
     std::lock_guard<std::mutex> lock(mutex);
-    auto &p = plots;
-    p.i.clear(); p.q.clear();
-    p.filtered_i.clear(); p.filtered_q.clear();
+    const bool e2e = !frame && !packet;
+    if (e2e) samples.clear();
     double power = 0;
-    p.peak = 0;
+    view.peak = 0;
     for (size_t j = 0; j < count; ++j) {
-        IQ x(data[2*j], data[2*j + 1]);
-        p.i.push_back(x.real());
-        p.q.push_back(x.imag());
+        const size_t index = view.samples + j;
+        const IQ x(data[2*j], data[2*j+1]);
         power += std::norm(x);
-        p.peak = std::max(p.peak, std::abs(x));
-        if (tx) {
-            const size_t within = frame ? j % frame : j + phase;
-            const size_t header = frame ? HEADER : 0;
-            if ((!frame || j < valid) && within >= header && (within - header) % SPS == 0) {
-                p.symbol_i.push_back(x.real() / 32768);
-                p.symbol_q.push_back(x.imag() / 32768);
-            }
-        } else {
-            if (sync.push(x, gardner.load())) {
-                p.symbol_i.push_back(sync.symbol.real());
-                p.symbol_q.push_back(sync.symbol.imag());
-            }
-            p.filtered_i.push_back(sync.filtered.real() / SPS);
-            p.filtered_q.push_back(sync.filtered.imag() / SPS);
+        view.peak = std::max(view.peak, std::max(std::abs(x.real()), std::abs(x.imag())));
+        if (view.has_rx) {
+            auto &old = history[index % SPS];
+            sum += x - old;
+            old = x;
+            if (e2e && (index+1) % SPS == 0) symbols.push_back(sum / 32768.0);
+        } else if (index % SPS == 0) {
+            const size_t pos = packet ? index % (2 * packet) : 0;
+            if (!packet || (pos >= modem::BARKER_SIZE * SPS && pos < packet && x != IQ{}))
+                symbols.push_back(x / 32768.0);
         }
+        if (e2e || index % SPS == 0)
+            samples.push_back({(e2e ? j : index) * 1000.0 / FS, x, sum / double(SPS)});
     }
-    if (p.symbol_i.size() > 1024) {
-        p.symbol_i.erase(p.symbol_i.begin(), p.symbol_i.end() - 1024);
-        p.symbol_q.erase(p.symbol_q.begin(), p.symbol_q.end() - 1024);
+    if (!e2e) {
+        constexpr size_t capacity = size_t(0.120 * FS) / SPS;
+        while (samples.size() > capacity) samples.pop_front();
     }
-    p.timing_error = sync.error;
-    p.phase = std::fmod(sync.next, SPS);
-    p.rms = std::sqrt(power / count);
-    p.samples += count;
+    if (frame) view.decoded = *frame;
+    while (symbols.size() > std::max<size_t>(modem::TEXT_BITS, modem::N)) symbols.pop_front();
+    view.rms = std::sqrt(power / count);
+    view.samples += count;
+    if (e2e) {
+        for (size_t i = 0; i + FFT_SIZE <= count; i += FFT_SIZE) spectrum(data + 2*i);
+    } else if (view.buffers % 8 == 0 && count >= FFT_SIZE) spectrum(data);
+    ++view.buffers;
+}
 
-    if (p.buffers++ % 8 == 0 && count >= FFT_SIZE) {
-        constexpr double PI = 3.14159265358979323846;
-        std::array<IQ, FFT_SIZE> spectrum{};
-        for (int i = 0; i < FFT_SIZE; ++i) {
-            double window = 0.5 - 0.5 * std::cos(2 * PI * i / (FFT_SIZE - 1));
-            spectrum[i] = IQ(data[2*i], data[2*i + 1]) * (window / 32768);
-        }
-        fft(spectrum);
-        std::rotate(p.waterfall.begin(), p.waterfall.begin() + FFT_SIZE, p.waterfall.end());
-        for (int i = 0; i < FFT_SIZE; ++i) {
-            double magnitude = std::abs(spectrum[(i + FFT_SIZE/2) % FFT_SIZE]);
-            p.waterfall[p.waterfall.size() - FFT_SIZE + i] =
-                20 * std::log10(magnitude / FFT_SIZE + 1e-12);
-        }
+void Trace::spectrum(const int16_t *data) {
+    std::vector<IQ> bins(FFT_SIZE);
+    for (int i = 0; i < FFT_SIZE; ++i) {
+        double hann = 0.5 - 0.5 * std::cos(2 * modem::CARRIER_PI * i / (FFT_SIZE - 1));
+        bins[i] = IQ(data[2*i], data[2*i+1]) * (hann / 32768);
+    }
+    fft(bins);
+    auto &rows = view.waterfall_db;
+    if (view.waterfall_filled == WATERFALL_ROWS)
+        rows.erase(rows.begin(), rows.begin() + FFT_SIZE);
+    else ++view.waterfall_filled;
+    for (int i = 0; i < FFT_SIZE; ++i) {
+        double magnitude = std::abs(bins[(i + FFT_SIZE/2) % FFT_SIZE]) / FFT_SIZE;
+        rows.push_back(20 * std::log10(magnitude + 1e-12));
     }
 }
 
-Plots Monitor::snapshot() {
+void Trace::constellation(const std::vector<IQ> &before, const std::vector<IQ> &after) {
     std::lock_guard<std::mutex> lock(mutex);
-    return plots;
+    raw_symbols = before;
+    corrected_symbols = after;
+}
+
+PlotSnapshot Trace::snapshot(bool corrected) {
+    std::lock_guard<std::mutex> lock(mutex);
+    PlotSnapshot result = view;
+    result.ms.reserve(samples.size());
+    result.raw_i.reserve(samples.size());
+    result.raw_q.reserve(samples.size());
+    result.filt_i.reserve(samples.size());
+    result.filt_q.reserve(samples.size());
+    for (const auto &point : samples) {
+        result.ms.push_back(point.ms);
+        result.raw_i.push_back(point.raw.real());
+        result.raw_q.push_back(point.raw.imag());
+        result.filt_i.push_back(point.filtered.real());
+        result.filt_q.push_back(point.filtered.imag());
+    }
+    auto split = [&](const auto &points) {
+        for (auto z : points) {
+            result.sym_i.push_back(z.real());
+            result.sym_q.push_back(z.imag());
+        }
+    };
+    result.corrected = !corrected_symbols.empty();
+    if (result.corrected) split(corrected ? corrected_symbols : raw_symbols);
+    else if (view.decoded.frames) split(view.decoded.synced_symbols);
+    else split(symbols);
+    return result;
 }
 
 }
-
-#endif

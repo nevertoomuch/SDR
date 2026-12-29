@@ -1,47 +1,43 @@
 #pragma once
 
-#include <atomic>
-#include <string>
+#include "modem.hpp"
 
-#ifdef SDR_GUI
-#include "dsp.hpp"
-
-#include <cstddef>
-#include <cstdint>
+#include <deque>
 #include <mutex>
-#include <vector>
-#endif
 
 namespace sdr {
 
-#ifdef SDR_GUI
 inline constexpr int FFT_SIZE = 256, WATERFALL_ROWS = 128;
 
-struct Plots {
-    std::vector<float> i, q, filtered_i, filtered_q, symbol_i, symbol_q;
-    std::vector<float> waterfall = std::vector<float>(FFT_SIZE * WATERFALL_ROWS, -140);
-    std::size_t buffers = 0, samples = 0;
-    double timing_error = 0, phase = 0, rms = 0, peak = 0;
+struct PlotSnapshot {
+    std::vector<double> ms, raw_i, raw_q, filt_i, filt_q, sym_i, sym_q;
+    std::vector<float> waterfall_db;
+    modem::Frame decoded;
+    double peak = 0, rms = 0;
+    size_t buffers = 0, samples = 0;
+    int waterfall_filled = 0;
+    bool has_rx = false, corrected = false;
 };
-#endif
 
-struct Monitor {
-    std::atomic<double> gain, amplitude{2000};
-    std::atomic<bool> gardner{true}, connected{false}, finished{false};
-    std::string error;
-
-    explicit Monitor(bool tx) : gain(tx ? -10.0 : 40.0) {}
-
-#ifdef SDR_GUI
-    void update(const std::int16_t *data, std::size_t count, bool tx, std::size_t frame = 0,
-                std::size_t valid = 0, std::size_t phase = 0);
-    Plots snapshot();
+class Trace {
+public:
+    explicit Trace(bool receive) { view.has_rx = receive; }
+    void update(const int16_t *data, size_t count, const modem::Frame *frame = nullptr,
+                size_t packet = 0);
+    void constellation(const std::vector<IQ> &before, const std::vector<IQ> &after);
+    void discontinuity();
+    PlotSnapshot snapshot(bool corrected = true);
 
 private:
-    Gardner sync;
+    struct Sample { double ms; IQ raw, filtered; };
     std::mutex mutex;
-    Plots plots;
-#endif
+    PlotSnapshot view;
+    std::deque<Sample> samples;
+    std::deque<IQ> symbols;
+    std::vector<IQ> raw_symbols, corrected_symbols;
+    std::array<IQ, SPS> history{};
+    IQ sum{};
+    void spectrum(const int16_t *data);
 };
 
-} 
+}
